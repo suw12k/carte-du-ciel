@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Carte du ciel</title>
+<style>
+  :root { --bg: #0b0e17; --ink: #e9e4d8; --muted: #8a8778; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #15171c; color: var(--ink); font-family: Georgia, serif;
+         display: grid; grid-template-columns: 300px 1fr; min-height: 100vh; }
+  aside { padding: 28px; background: #101217; border-right: 1px solid #23262e; }
+  h1 { font-size: 22px; font-weight: normal; letter-spacing: .04em; margin: 0 0 24px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 16px 0 6px;
+          text-transform: uppercase; letter-spacing: .08em; font-family: system-ui, sans-serif; }
+  input, select, button { width: 100%; padding: 9px 10px; background: #1a1d24; color: var(--ink);
+          border: 1px solid #2c3039; border-radius: 4px; font: 14px system-ui, sans-serif; }
+  .row { display: flex; gap: 8px; }
+  button { margin-top: 24px; background: var(--ink); color: var(--bg); border: 0; cursor: pointer; }
+  main { display: flex; align-items: center; justify-content: center; padding: 32px; }
+  canvas { width: min(100%, 60vh); height: auto; box-shadow: 0 20px 60px #0008; }
+  @media (max-width: 760px) { body { grid-template-columns: 1fr; } aside { border: 0; } canvas { width: 100%; } }
+</style>
+</head>
+<body>
+<aside>
+  <h1>Carte du ciel</h1>
+  <label for="date">Date et heure</label>
+  <input id="date" type="datetime-local">
+  <label for="city">Lieu</label>
+  <select id="city"></select>
+  <div class="row">
+    <div><label for="lat">Latitude</label><input id="lat" type="number" step="0.01"></div>
+    <div><label for="lon">Longitude</label><input id="lon" type="number" step="0.01"></div>
+  </div>
+  <label for="title">Titre</label>
+  <input id="title" value="Là où tout a commencé">
+  <label><input id="names" type="checkbox" style="width:auto"> Afficher les noms</label>
+  <button id="dl">Télécharger en PNG</button>
+</aside>
+<main><canvas id="sky" width="1200" height="1600"></canvas></main>
+
+<script src="astro.js"></script>
+<script>
+const CITIES = {
+  Paris: [48.857, 2.352], Lyon: [45.764, 4.836], Marseille: [43.297, 5.381],
+  Bruxelles: [50.850, 4.352], Genève: [46.204, 6.143], Montréal: [45.502, -73.567],
+  Casablanca: [33.573, -7.590], Alger: [36.754, 3.059], Tunis: [36.806, 10.181],
+  Dakar: [14.716, -17.467], "Sydney (ciel austral)": [-33.869, 151.209],
+};
+const $ = (id) => document.getElementById(id);
+const canvas = $("sky"), ctx = canvas.getContext("2d");
+
+for (const c of Object.keys(CITIES)) $("city").add(new Option(c, c));
+const setCity = () => { const [la, lo] = CITIES[$("city").value]; $("lat").value = la; $("lon").value = lo; };
+setCity();
+const now = new Date(); now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
+$("date").value = now.toISOString().slice(0, 16);
+
+// Pseudo-aléatoire stable pour le fond d'étoiles faibles
+function rng(seed) { return () => ((seed = (seed * 16807) % 2147483647) / 2147483647); }
+
+function draw() {
+  const W = canvas.width, H = canvas.height, cx = W / 2, cy = 640, R = 480;
+  const date = new Date($("date").value), lat = +$("lat").value, lon = +$("lon").value;
+  const pos = skyPositions(date, lat, lon);
+  const project = ({ alt, az }) => {
+    const r = ((90 - alt) / 90) * R;
+    return [cx - r * Math.sin((az * Math.PI) / 180), cy - r * Math.cos((az * Math.PI) / 180)];
+  };
+
+  ctx.fillStyle = "#f4efe4"; ctx.fillRect(0, 0, W, H);
+  ctx.save();
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.clip();
+  const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, R);
+  g.addColorStop(0, "#141a2e"); g.addColorStop(1, "#070912");
+  ctx.fillStyle = g; ctx.fillRect(cx - R, cy - R, 2 * R, 2 * R);
+
+  const rand = rng(7);
+  for (let i = 0; i < 900; i++) {
+    const a = rand() * Math.PI * 2, r = Math.sqrt(rand()) * R;
+    ctx.fillStyle = `rgba(233,228,216,${0.15 + rand() * 0.35})`;
+    ctx.beginPath(); ctx.arc(cx + r * Math.cos(a), cy + r * Math.sin(a), rand() * 1.4 + 0.3, 0, 7); ctx.fill();
+  }
+
+  ctx.strokeStyle = "rgba(233,228,216,.35)"; ctx.lineWidth = 1.5;
+  for (const [a, b] of LINES) {
+    if (pos[a].alt < 0 && pos[b].alt < 0) continue;
+    const [x1, y1] = project(pos[a]), [x2, y2] = project(pos[b]);
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+  }
+
+  ctx.font = "18px Georgia"; ctx.textAlign = "left";
+  for (const [name, s] of Object.entries(pos)) {
+    if (s.alt < 0) continue;
+    const [x, y] = project(s), size = Math.max(2, 7 - s.mag * 1.6);
+    ctx.fillStyle = "rgba(255,250,235,.18)";
+    ctx.beginPath(); ctx.arc(x, y, size * 2.4, 0, 7); ctx.fill();
+    ctx.fillStyle = "#fffaf0";
+    ctx.beginPath(); ctx.arc(x, y, size, 0, 7); ctx.fill();
+    if ($("names").checked) { ctx.fillStyle = "rgba(233,228,216,.7)"; ctx.fillText(name, x + size + 6, y + 5); }
+  }
+  ctx.restore();
+
+  ctx.strokeStyle = "#0b0e17"; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(cx, cy, R + 14, 0, Math.PI * 2); ctx.stroke();
+  ctx.fillStyle = "#0b0e17"; ctx.font = "22px Georgia"; ctx.textAlign = "center";
+  [["N", 0, -1], ["S", 0, 1], ["E", -1, 0], ["O", 1, 0]].forEach(([t, dx, dy]) =>
+    ctx.fillText(t, cx + dx * (R + 40), cy + dy * (R + 40) + 8));
+
+  ctx.font = "italic 54px Georgia"; ctx.fillText($("title").value, cx, 1300);
+  ctx.font = "22px Georgia"; ctx.fillStyle = "#555";
+  const when = date.toLocaleString("fr-FR", { dateStyle: "long", timeStyle: "short" });
+  ctx.fillText(`${$("city").value.toUpperCase()} — ${when}`, cx, 1370);
+  ctx.fillText(`${Math.abs(lat).toFixed(3)}° ${lat >= 0 ? "N" : "S"}  ·  ${Math.abs(lon).toFixed(3)}° ${lon >= 0 ? "E" : "O"}`, cx, 1410);
+}
+
+$("city").onchange = () => { setCity(); draw(); };
+for (const id of ["date", "lat", "lon", "title", "names"]) $(id).oninput = draw;
+$("dl").onclick = () => {
+  const a = document.createElement("a");
+  a.download = "carte-du-ciel.png"; a.href = canvas.toDataURL("image/png"); a.click();
+};
+draw();
+</script>
+</body>
+</html>
